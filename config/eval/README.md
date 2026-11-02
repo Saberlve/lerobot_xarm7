@@ -27,7 +27,7 @@
 语言指令来自对应的 GELLO 任务配置。新配置沿用已有硬件设置与 `dry_run: true`。
 根目录原有 YAML 保留供旧命令和测试使用。
 
-普通 EEF 评测默认关闭动作曲线记录；设置 `enable_logs: true` 开启（`log_dir: logs`）。
+所有评测配置默认开启动作记录（顶层 `enable_logs: true`，`log_dir: logs`）；评测程序未填写该字段时也默认开启。机器人诊断日志 `robot.enable_logs` 保持原设置。
 每次运行创建独立的 `logs/eef_eval_<时间>_<随机后缀>/`，相对路径以启动目录为准；
 开启后终端会打印绝对路径。可用 `enable_logs: false` 关闭。
 
