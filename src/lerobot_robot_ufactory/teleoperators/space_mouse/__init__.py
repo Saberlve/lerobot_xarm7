@@ -2,3 +2,5 @@
 
 from .space_mouse_config import SpaceMouseTeleopConfig
 from .space_mouse import SpaceMouseTeleop
+
+from .dual_teleop import DualSpaceMouseConfig, DualSpaceMouseTeleop

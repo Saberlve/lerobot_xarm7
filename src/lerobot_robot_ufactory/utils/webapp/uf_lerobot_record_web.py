@@ -1,4 +1,4 @@
-"""Single-port GELLO configuration editor, control console and camera preview."""
+"""Single-port xArm7 configuration editor, control console and camera preview."""
 from __future__ import annotations
 
 import argparse
@@ -18,7 +18,7 @@ import yaml
 
 from lerobot_robot_ufactory.utils.webapp.recording_web_config import (
     ConfigStore, ConfigError, Conflict, validate_text, dataset_status, dataset_stamp,
-    postprocess_status, StrictLoader,
+    postprocess_status, StrictLoader, DUAL_SPACEMOUSE, camera_configs,
 )
 
 
@@ -116,30 +116,40 @@ class SessionManager:
                     raise ConfigError("Rebuild requires the exact dataset path confirmation")
             elif mode != "new":
                 raise ConfigError("Dataset does not exist; choose new")
-            gripper_mode = payload.get("gripper_mode", raw["teleop"].get("gripper_control_mode", "gello"))
-            if gripper_mode not in ("gello", "keyboard"):
-                raise ConfigError("Invalid gripper control source")
-            j7 = payload.get("j7_enabled", raw["teleop"].get("joint7_only_mode_enabled", False))
-            if type(j7) is not bool:
-                raise ConfigError("j7_enabled must be boolean")
-            j7_keyboard = payload.get("j7_keyboard_enabled", raw["teleop"].get("joint7_keyboard_mode_enabled", False))
-            if type(j7_keyboard) is not bool:
-                raise ConfigError("j7_keyboard_enabled must be boolean")
-            raw["teleop"]["joint7_keyboard_mode_enabled"] = j7_keyboard
-            xy_plane = payload.get("xy_plane_enabled", raw["teleop"].get("xy_plane_only_mode_enabled", False))
-            if type(xy_plane) is not bool:
-                raise ConfigError("xy_plane_enabled must be boolean")
-            precision = payload.get("precision_enabled", raw["teleop"].get("joint_precision_mode_enabled", False))
-            if type(precision) is not bool:
-                raise ConfigError("precision_enabled must be boolean")
-            raw["teleop"]["xy_plane_only_mode_enabled"] = xy_plane
-            raw["teleop"]["gripper_control_mode"] = gripper_mode
-            raw["teleop"]["joint7_only_mode_enabled"] = j7
-            raw["teleop"]["joint_precision_mode_enabled"] = precision
+            space = raw["teleop"]["type"] == DUAL_SPACEMOUSE
+            if space:
+                gripper_mode = "spacemouse"
+                j7 = j7_keyboard = xy_plane = precision = False
+                if not self.simulate and mode != "postprocess" and any(
+                    arm["robot_ip"] in ("192.0.2.10", "192.0.2.11") or arm.get("no_action", False)
+                    for arm in raw["robot"]["robots"].values()
+                ):
+                    raise ConfigError("Set both bench addresses and enable arm commands before launch")
+            else:
+                gripper_mode = payload.get("gripper_mode", raw["teleop"].get("gripper_control_mode", "gello"))
+                if gripper_mode not in ("gello", "keyboard"):
+                    raise ConfigError("Invalid gripper control source")
+                j7 = payload.get("j7_enabled", raw["teleop"].get("joint7_only_mode_enabled", False))
+                if type(j7) is not bool:
+                    raise ConfigError("j7_enabled must be boolean")
+                j7_keyboard = payload.get("j7_keyboard_enabled", raw["teleop"].get("joint7_keyboard_mode_enabled", False))
+                if type(j7_keyboard) is not bool:
+                    raise ConfigError("j7_keyboard_enabled must be boolean")
+                raw["teleop"]["joint7_keyboard_mode_enabled"] = j7_keyboard
+                xy_plane = payload.get("xy_plane_enabled", raw["teleop"].get("xy_plane_only_mode_enabled", False))
+                if type(xy_plane) is not bool:
+                    raise ConfigError("xy_plane_enabled must be boolean")
+                precision = payload.get("precision_enabled", raw["teleop"].get("joint_precision_mode_enabled", False))
+                if type(precision) is not bool:
+                    raise ConfigError("precision_enabled must be boolean")
+                raw["teleop"]["xy_plane_only_mode_enabled"] = xy_plane
+                raw["teleop"]["gripper_control_mode"] = gripper_mode
+                raw["teleop"]["joint7_only_mode_enabled"] = j7
+                raw["teleop"]["joint_precision_mode_enabled"] = precision
             text = yaml.safe_dump(raw, sort_keys=False, allow_unicode=True)
             await asyncio.to_thread(validate_text, text)
             cameras = payload.get("cameras", [])
-            valid_cameras = raw.get("robot", {}).get("cameras", {})
+            valid_cameras = camera_configs(raw["robot"])
             if not isinstance(cameras, list) or any(name not in valid_cameras for name in cameras):
                 raise ConfigError("Unknown preview camera")
             sid = uuid4().hex
@@ -175,6 +185,8 @@ class SessionManager:
                           "operation": "postprocess" if mode == "postprocess" else "recording",
                           "saved": status["episodes"] if mode == "resume" else 0,
                           "frames": 0, "elapsed": 0, "stage": "Starting worker", "has_unsaved": False,
+                          "teleop_type": "spacemouse" if space else "gello",
+                          "spacemouse_inputs": {"left": False, "right": False} if space else None,
                           "gripper_mode": gripper_mode, "j7_enabled": j7, "j7_keyboard_enabled": j7_keyboard, "j7_keyboard_busy": False, "xy_plane_enabled": xy_plane,
                           "precision_enabled": precision, "precision_active": False,
                           "precision_scale": raw["teleop"].get("joint_precision_scale", 1.0),
@@ -408,7 +420,8 @@ async def preview_socket(request):
                 try:
                     data = json.loads(message.data)
                     names = data.get("cameras", [])
-                    valid = (manager.effective or {}).get("config", {}).get("robot", {}).get("cameras", {})
+                    robot_config = (manager.effective or {}).get("config", {}).get("robot", {})
+                    valid = camera_configs(robot_config)
                     if not isinstance(names, list) or any(name not in valid for name in names):
                         raise ValueError("Unknown cameras")
                     manager.preview_clients[socket] = set(names)

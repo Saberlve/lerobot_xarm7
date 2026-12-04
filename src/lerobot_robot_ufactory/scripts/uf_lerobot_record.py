@@ -892,7 +892,11 @@ class _RawDatasetFinalize:
 
 def _recoverable_recording_control_error(exc):
     """Recognize a stopped control worker; never retry motion automatically."""
+    from lerobot_robot_ufactory.teleoperators.space_mouse.dual_teleop import DualSpaceMouseLinkError
+
     while exc is not None:
+        if isinstance(exc, DualSpaceMouseLinkError):
+            return True
         if isinstance(exc, RuntimeError) and (
             "Realtime joint control thread failed" in str(exc)
             or "set_servo_angle failed" in str(exc)
@@ -1312,7 +1316,8 @@ def record_loop(
                     act = None
                 else:
                     apply_pending_gello_joint_mode(robot, teleop, obs)
-                    act = teleop.get_action()
+                    from_observation = getattr(teleop, "action_from_observation", None)
+                    act = teleop.get_action() if from_observation is None else from_observation(obs)
 
                 # (space mouse) from delta Cartesian cmd to absolute command
                 if act is not None and "pose.dx" in act:
@@ -1491,7 +1496,9 @@ def record_loop(
                 if recording_control is not None:
                     recording_control.realtime_controller = None
                 try:
-                    if realtime_controller is None and events.get('pause_recording'):
+                    if realtime_controller is None and (
+                        events.get('pause_recording') or getattr(teleop, "action_from_observation", None) is not None
+                    ):
                         robot.pause_motion()
                 finally:
                     if sync_log_file is not None:
@@ -1662,11 +1669,16 @@ def record(cfg: UFRecordConfig, async_save: bool = False, postprocess_only: bool
     if postprocess_only:
         cfg.resume = True
 
+    robot_configs = getattr(cfg.robot, "robots", None)
+    camera_configs = ({f"{arm}.{name}": camera for arm, config in robot_configs.items()
+                       for name, camera in config.cameras.items()}
+                      if robot_configs is not None else getattr(cfg.robot, "cameras", {}))
+
     # Always compute Mesh3DFlow from original captured frames before encoding,
     # including configs that previously requested online displacement output.
     if getattr(cfg.dataset, "video", False) and any(
         getattr(camera, "motion_3d_output", None) == "Mesh3DFlow"
-        for camera in getattr(cfg.robot, "cameras", {}).values()
+        for camera in camera_configs.values()
     ):
         cfg.offline_mesh3dflow = True
     if cfg.offline_mesh3dflow:
@@ -1676,7 +1688,7 @@ def record(cfg: UFRecordConfig, async_save: bool = False, postprocess_only: bool
         from lerobot_robot_ufactory.tactile import TactileCameraConfig
 
         tactile_configs = [
-            camera for camera in cfg.robot.cameras.values()
+            camera for camera in camera_configs.values()
             if isinstance(camera, TactileCameraConfig)
         ]
         if not tactile_configs:
@@ -1704,6 +1716,10 @@ def record(cfg: UFRecordConfig, async_save: bool = False, postprocess_only: bool
     robot = make_robot_from_config(cfg.robot)
     teleop = make_teleoperator_from_config(cfg.teleop) if cfg.teleop is not None else None
     manual_mode = bool(getattr(cfg.robot, "manual_mode", False))
+    from lerobot_robot_ufactory.teleoperators.space_mouse import DualSpaceMouseTeleop
+    if isinstance(teleop, DualSpaceMouseTeleop):
+        teleop.robot = robot
+        teleop.fps = cfg.dataset.fps
 
     teleop_action_processor, robot_action_processor, robot_observation_processor = make_default_processors()
 
@@ -1863,7 +1879,7 @@ def record(cfg: UFRecordConfig, async_save: bool = False, postprocess_only: bool
             web_preview.start_encoder()
         elif cfg.web_preview.enabled:
             web_preview = RecordingWebPreview(cfg.web_preview,
-                camera_types={name: camera.type for name, camera in cfg.robot.cameras.items()})
+                camera_types={name: camera.type for name, camera in camera_configs.items()})
             web_preview.start()
             print(f"Camera web preview: {web_preview.url}")
             if cfg.web_preview.host == "0.0.0.0":

@@ -822,3 +822,65 @@ def test_keyboard_j7_web_forwards_modifier(modifier):
     command(control, 'joint7_plus', modifier='invalid')
     assert not messages[-1]['ok']
     assert len(presses) == 2
+
+
+
+def test_dual_spacemouse_simulated_web_session(project):
+    profile = Path(__file__).resolve().parents[1] / "config/spacemouse/dual_xarm7_web_record.yaml"
+    raw = yaml.safe_load(profile.read_text())
+    raw["dataset"]["num_episodes"] = 2
+    for arm in raw["robot"]["robots"].values():
+        arm["cameras"] = {"wrist": {"type": "opencv", "index_or_path": 1,
+                                    "width": 640, "height": 480, "fps": 20}}
+    name = "spacemouse/dual.yaml"
+    store = ConfigStore(project)
+    item = store.save(name, yaml.safe_dump(raw), None)
+    assert name in [entry["path"] for entry in store.listing()]
+
+    async def scenario():
+        async with TestClient(TestServer(create_app(project, simulate=True))) as client:
+            manager = client.app[MANAGER_KEY]
+            origin = str(client.make_url("")).rstrip("/")
+            headers = {"Origin": origin, "X-Record-Token": manager.token}
+            ws = await client.ws_connect("/ws/control?token=" + manager.token, headers=headers)
+            initial = await ws.receive_json()
+            check = await client.post("/api/preflight", json={"path": name, "revision": item["revision"]},
+                                      headers=headers)
+            assert check.status == 200, await check.text()
+            launch = await client.post("/api/start", json={
+                "ticket": (await check.json())["ticket"], "client_id": initial["client_id"],
+                "dataset_mode": "new", "cameras": ["left.wrist", "right.wrist"],
+            }, headers=headers)
+            assert launch.status == 200, await launch.text()
+            await wait_phase(manager, "ready")
+            assert manager.state["spacemouse_inputs"] == {"left": True, "right": True}
+            assert manager.state["teleop_type"] == "spacemouse"
+            assert not manager.state["j7_enabled"]
+
+            preview = await client.ws_connect("/ws/preview?token=" + manager.token, headers=headers)
+            await preview.send_json({"cameras": ["left.wrist", "right.wrist"]})
+            names = set()
+            deadline = time.monotonic() + 5
+            while len(names) < 2:
+                frame = await preview.receive(timeout=max(0.01, deadline - time.monotonic()))
+                assert time.monotonic() < deadline and isinstance(frame.data, bytes), frame
+                size = struct.unpack("!I", frame.data[:4])[0]
+                names.add(json.loads(frame.data[4:4 + size])["camera"])
+            assert names == {"left.wrist", "right.wrist"}
+
+            async def act(action):
+                await ws.send_json({"action": action, "session_id": manager.state["session_id"],
+                                    "version": manager.state["version"], "request_id": str(time.time_ns())})
+
+            await act("start")
+            await wait_phase(manager, "recording")
+            await act("save")
+            await wait_phase(manager, "ready")
+            assert manager.state["saved"] == 1
+            assert not (project / raw["dataset"]["root"]).exists()
+            await act("exit")
+            await wait_phase(manager, "finished")
+            await preview.close()
+            await ws.close()
+
+    asyncio.run(scenario())

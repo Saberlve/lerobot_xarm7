@@ -36,6 +36,16 @@ def _mapping(loader, node, deep=False):
 StrictLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapping)
 
 
+DUAL_SPACEMOUSE = "uf::dual_spacemouse_teleop"
+
+
+def camera_configs(robot):
+    if robot.get("type") == "uf::multiple_robot":
+        return {f"{arm}.{name}": camera for arm, part in robot["robots"].items()
+                for name, camera in part.get("cameras", {}).items()}
+    return robot.get("cameras", {})
+
+
 def validate_text(text):
     if not isinstance(text, str) or len(text.encode()) > 1024 * 1024:
         raise ConfigError("Configuration must be UTF-8 text below 1 MiB")
@@ -49,14 +59,27 @@ def validate_text(text):
         )
         register_third_party_plugins()
         cfg = draccus.decode(UFRecordConfig, raw)
-        if raw.get("teleop", {}).get("type") != "uf::gello_teleop":
-            raise ConfigError("The web recorder currently supports GELLO configurations only")
-        if cfg.robot.robot_dof != 7 or cfg.robot.control_space != "joint":
-            raise ConfigError("Web GELLO recording requires an xArm7 in joint control space")
+        teleop_type = raw.get("teleop", {}).get("type")
+        if teleop_type == "uf::gello_teleop":
+            if cfg.robot.robot_dof != 7 or cfg.robot.control_space != "joint":
+                raise ConfigError("Web GELLO recording requires an xArm7 in joint control space")
+        elif teleop_type == DUAL_SPACEMOUSE:
+            if cfg.robot.type != "uf::multiple_robot" or set(cfg.robot.robots) != {"left", "right"}:
+                raise ConfigError("SpaceMouse requires left and right xArm7 robot configurations")
+            if cfg.robot.async_action or not 10 <= cfg.dataset.fps <= 30:
+                raise ConfigError("SpaceMouse requires synchronous arm commands and 10–30 FPS")
+            arms = tuple(cfg.robot.robots.values())
+            if any(arm.type != "uf::robot" or arm.robot_dof != 7 or arm.control_space != "cartesian"
+                   or arm.min_tcp_z_mm is None or arm.manual_mode for arm in arms):
+                raise ConfigError("SpaceMouse requires two Cartesian xArm7s with a TCP height limit")
+            if not all(arm.robot_ip for arm in arms) or arms[0].robot_ip == arms[1].robot_ip:
+                raise ConfigError("Configure distinct xArm7 addresses")
+        else:
+            raise ConfigError("Choose a GELLO or dual SpaceMouse configuration")
         if cfg.dataset.num_episodes <= 0 or cfg.dataset.fps <= 0 or cfg.dataset.episode_time_s <= 0:
             raise ConfigError("Episode count, FPS and duration must be positive")
         if cfg.policy is not None:
-            raise ConfigError("Policy recording is not supported by this GELLO console")
+            raise ConfigError("Policy recording is not supported by this console")
         if cfg.dataset.push_to_hub:
             raise ConfigError("Disable push_to_hub for the web recorder")
         return raw, cfg
@@ -177,6 +200,7 @@ class ConfigStore:
     def __init__(self, project):
         self.project = Path(project).resolve()
         self.root = (self.project / "config/gello").resolve()
+        self.space_root = self.project / "config/spacemouse"
         self.lock = threading.RLock()
 
     def path(self, name):
@@ -184,21 +208,25 @@ class ConfigStore:
             raise ConfigError("Invalid configuration path")
         relative = Path(name)
         if relative.is_absolute() or any(p in ("..", ".") or p.startswith(".") for p in relative.parts):
-            raise ConfigError("Configuration path must stay inside config/gello")
-        target = self.root / relative
+            raise ConfigError("Configuration path must stay inside the recording configuration roots")
+        space = relative.parts[0] == "spacemouse"
+        root = self.space_root if space else self.root
+        target = root.joinpath(*(relative.parts[1:] if space else relative.parts))
         if target.suffix.lower() not in (".yaml", ".yml"):
             raise ConfigError("Only .yaml and .yml files are supported")
         # Do not follow even an in-root symlink when editing configuration files.
         if any(p.is_symlink() for p in [target, *target.parents] if p != self.root.parent):
             raise ConfigError("Symlink configurations are not writable")
-        if not target.resolve().is_relative_to(self.root):
-            raise ConfigError("Configuration path escapes config/gello")
+        if not target.resolve().is_relative_to(root):
+            raise ConfigError("Configuration path escapes the recording configuration root")
         return target
 
     def listing(self):
         items = []
-        for path in sorted(self.root.rglob("*")):
-            name = path.relative_to(self.root).as_posix()
+        paths = [(path, path.relative_to(self.root).as_posix()) for path in self.root.rglob("*")]
+        paths += [(path, "spacemouse/" + path.relative_to(self.space_root).as_posix())
+                  for path in self.space_root.rglob("*")]
+        for path, name in sorted(paths, key=lambda item: item[1]):
             if path.is_file() and path.suffix.lower() in (".yaml", ".yml") and not any(
                 part.startswith(".") for part in Path(name).parts
             ):
@@ -206,7 +234,10 @@ class ConfigStore:
                     self.path(name)
                     text = path.read_text(encoding="utf-8")
                     raw = yaml.safe_load(text) or {}
+                    if name.startswith("spacemouse/") and raw.get("teleop", {}).get("type") != DUAL_SPACEMOUSE:
+                        continue
                     items.append({"path": name, "revision": revision(text),
+                                  "teleop_type": raw.get("teleop", {}).get("type"),
                                   "task": raw.get("dataset", {}).get("single_task", "")})
                 except Exception as exc:
                     items.append({"path": name, "error": str(exc)})
@@ -218,7 +249,10 @@ class ConfigStore:
             return {"path": name, "text": text, "revision": revision(text)}
 
     def save(self, name, text, expected):
-        validate_text(text)
+        raw, _ = validate_text(text)
+        target = self.path(name)
+        if target.is_relative_to(self.space_root) != (raw["teleop"]["type"] == DUAL_SPACEMOUSE):
+            raise ConfigError("Store dual SpaceMouse profiles under spacemouse/ and GELLO profiles in the default folder")
         with self.lock:
             path = self.path(name)
             actual = revision(path.read_text(encoding="utf-8")) if path.exists() else None

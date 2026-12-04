@@ -53,6 +53,7 @@ from starvla_client import RTCPolicyClientWrapper, TemporalEnsembleClientWrapper
 @dataclass
 class StarVLAEvalConfig:
     robot: dict
+    dual_joint: bool = False
     deployment_profile: str | None = None
     # Robot state/action representation is independent of the model framework.
     action_space: str = "joint"
@@ -121,6 +122,8 @@ class StarVLAEvalConfig:
     state_stats_key: str = ""
 
     def __post_init__(self):
+        if self.dual_joint and self.action_space != "joint":
+            raise ValueError("dual_joint requires action_space=joint")
         if self.execution_mode not in ("full", "continue_move"):
             raise ValueError("execution_mode must be full or continue_move")
         if self.execution_mode == "continue_move" and self.action_space != "eef10":
@@ -248,6 +251,9 @@ def _build_action_dict(action: np.ndarray) -> dict:
 
 
 def eval_loop(cfg: StarVLAEvalConfig):
+    if getattr(cfg, "dual_joint", False):
+        from dual_xarm7_eval import run
+        return run(cfg)
     representation = getattr(cfg, "action_space", "joint")
     if representation == "eef10":
         return run_eef_executor(_eef_config(cfg))
@@ -514,7 +520,10 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     cfg = get_cfg()
     if cfg.check_config:
-        if cfg.action_space == "eef10":
+        if cfg.dual_joint:
+            from dual_xarm7_eval import check_config
+            check_config(cfg)
+        elif cfg.action_space == "eef10":
             from eef_executor import decode_robot_config
             decode_robot_config(_eef_config(cfg))
         else:

@@ -1,0 +1,37 @@
+robot:
+  type: uf::multiple_robot
+  async_connect: false
+  async_configure: false
+  async_action: false
+  robots:
+    left:
+      type: uf::robot
+      robot_ip: "192.0.2.10"  # Replace with the left xArm7 address.
+      robot_dof: 7
+      control_space: joint
+      gripper_type: 2
+      min_tcp_z_mm: 100  # Replace with the bench-calibrated floor.
+      max_linear_velocity: 20
+      cameras: {}
+    right:
+      type: uf::robot
+      robot_ip: "192.0.2.11"  # Replace with the right xArm7 address.
+      robot_dof: 7
+      control_space: joint
+      gripper_type: 2
+      min_tcp_z_mm: 100  # Replace with the bench-calibrated floor.
+      max_linear_velocity: 20
+      cameras: {}
+
+dual_joint: true
+action_space: joint
+dry_run: true
+server_host: "127.0.0.1"
+server_port: 10093
+fps: 20
+n_episodes: 1
+max_episode_steps: 40
+steps_per_inference: 1
+max_joint_step_deg: 5
+camera_keys: []  # Set to the checkpoint's ordered, prefixed camera keys.
+single_task: "Replace with the checkpoint task instruction."
