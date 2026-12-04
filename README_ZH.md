@@ -448,3 +448,43 @@ lerobot_xarm7/
 使用 `.venv/bin/uf-lerobot-record-web --port 8769` 启动统一配置管理、录制控制和相机预览。支持浏览器键盘与仅 J7 模式，Photon 预览默认关闭。参见 [网页录制说明](docs/recording_web.md)。
 
 选择并保存配置后，“数据后处理”面板会自动检测该数据目录中的待处理原始条，每 5 秒刷新，也可手动刷新。点击“退出录制并启动后处理”（或按 Esc）会丢弃当前未保存条，释放设备并处理已保存的原始数据；顶部状态区显示后处理进度条、已转换条数、当前阶段和各相机的帧数进度。点击“单独后处理”也可在不连接机器人、GELLO 或相机的情况下处理这些数据。后处理与录制互斥，网页断线不会终止处理；失败后原始数据保留，可修复问题后重试。
+
+
+## 双 xArm7 遥操作与策略部署
+
+在 ZJU 的 `~/VLA/VLArmory/examples/realRobots/xArm7/lerobot_xarm7` 下执行。两个示例配置中的 IP 和 TCP 高度下限需要按工位配置。
+
+### 双 SpaceMouse
+
+1. 在连接两只 SpaceMouse 的电脑上，用现有 RoboStage SpaceMouse 客户端的 HID 路径固定左右设备。保持以下 SSH 会话打开。
+
+   ```sh
+   ssh -N -L 18765:127.0.0.1:18765 -L 18867:127.0.0.1:18867 zju
+   ```
+
+   两个客户端分别用 `--port 18765 --hid-id <左设备路径标识>` 和 `--port 18867 --hid-id <右设备路径标识>` 启动。
+2. 在 ZJU 上确认输入映射。这个模式只打印两路输入，不连接机械臂。
+
+   ```sh
+   .venv/bin/python scripts/uf_dual_spacemouse.py
+   ```
+
+3. 使用 `--config config/spacemouse/dual_xarm7_teleop.yaml --check-config` 检查配置。工位就绪后，用相同配置将 `--check-config` 替换为 `--execute`。两只都需先归中并松开按键。会话启用后，拨动六轴帽控制对应机械臂。左键闭合夹爪，右键张开，同时按下时闭合优先。输入断线会结束会话，Ctrl+C 退出。
+
+### 双臂 starVLA
+
+该入口使用绝对关节位置。状态和动作都按左臂 J1–J7（弧度）、左夹爪、右臂 J1–J7（弧度）、右夹爪排列，夹爪范围 [0, 1]。使用匹配的 16D 策略服务配置，也按训练时顺序填写带 `left.`、`right.` 前缀的相机或触觉键。填入训练 FPS、任务指令和归一化域。
+
+```sh
+.venv/bin/python scripts/uf_starvla_eval.py --config_path config/eval/dual_xarm7_joint.yaml --check_config=true
+```
+
+去掉 `--check_config=true` 使用 `dry_run: true` 连接策略服务和两台机械臂读取观测，检查预测动作，机械臂保持待命。准备好现场起始姿态后，显式设 `dry_run: false` 才会发送动作。入口执行同步动作块，使用当前姿态起步，按配置步数退出。
+
+### xArm7 录制工作台
+
+启动已有的 `uf-lerobot-record-web` 工作台，配置列表会同时列出 GELLO 和
+`spacemouse/dual_xarm7_web_record.yaml`。用 YAML 编辑器按工位填写双臂 IP、相机和
+TCP 高度下限。启动会话后再连接两路客户端，等网页显示左右均已连接，归中并松开按键后点击「开始」。
+开始、预览、保存、丢弃和后处理均使用同一工作台。SpaceMouse 相机名称带有 `left.` 或
+`right.` 前缀。使用 `--simulate` 可检查页面流程。

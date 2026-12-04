@@ -1,0 +1,24 @@
+robot:
+  type: uf::multiple_robot
+  async_connect: false
+  async_configure: false
+  async_action: false
+  robots:
+    left:
+      type: uf::robot
+      robot_ip: "192.0.2.10"  # Replace with the left xArm7 address.
+      robot_dof: 7
+      control_space: cartesian
+      gripper_type: 2
+      min_tcp_z_mm: 100  # Replace with the bench-calibrated floor.
+      max_linear_velocity: 20
+      cameras: {}
+    right:
+      type: uf::robot
+      robot_ip: "192.0.2.11"  # Replace with the right xArm7 address.
+      robot_dof: 7
+      control_space: cartesian
+      gripper_type: 2
+      min_tcp_z_mm: 100  # Replace with the bench-calibrated floor.
+      max_linear_velocity: 20
+      cameras: {}

@@ -1,5 +1,6 @@
 #!/usr/bin/env python
 
+from contextlib import ExitStack
 import queue
 import threading
 from typing import Any
@@ -34,7 +35,7 @@ class MultipleUFRobot(Robot):
                 # action_thread.start()
         self.cameras = {}
         for robot in self.robots.values():
-            self.cameras.update(robot.cameras)
+            self.cameras.update({f'{robot.prefix}{name}': camera for name, camera in robot.cameras.items()})
 
     def run_action_loop(self, action_queue: queue.Queue, robot: Robot):
         while robot.is_connected:
@@ -68,7 +69,16 @@ class MultipleUFRobot(Robot):
     def is_calibrated(self) -> bool:
         return all(robot.is_calibrated for robot in self.robots.values())
 
-    def connect(self, calibrate: bool = True) -> None:
+    def connect(self, calibrate: bool = True, *, defer_motion: bool = False) -> None:
+        if defer_motion:
+            if self._is_async_action:
+                raise ValueError("Deferred connections require synchronous actions")
+            with ExitStack() as cleanup:
+                for robot in self.robots.values():
+                    cleanup.callback(robot.disconnect)
+                    robot.connect(calibrate=calibrate, defer_motion=True)
+                cleanup.pop_all()
+            return
         if self._is_async_connect:
             threads = []
             for robot in self.robots.values():
@@ -101,7 +111,20 @@ class MultipleUFRobot(Robot):
             for robot in self.robots.values():
                 robot.configure()
 
-    def reset_to_initial(self) -> None:
+    def pause_motion(self) -> None:
+        with ExitStack() as cleanup:
+            for robot in reversed(tuple(self.robots.values())):
+                cleanup.callback(robot.pause_motion)
+
+    def reset_to_initial(self, cancel_check=None) -> None:
+        if cancel_check is not None:
+            try:
+                for robot in self.robots.values():
+                    robot.reset_to_initial(cancel_check=cancel_check)
+            except BaseException:
+                self.pause_motion()
+                raise
+            return
         """Reset every arm to its SDK-configured initial point."""
         if self._is_async_configure:
             errors = []
@@ -126,13 +149,23 @@ class MultipleUFRobot(Robot):
                 robot.reset_to_initial()
 
     def disconnect(self) -> None:
-        for robot in self.robots.values():
-            robot.disconnect()
+        with ExitStack() as cleanup:
+            for robot in reversed(tuple(self.robots.values())):
+                cleanup.callback(robot.disconnect)
 
-    def get_observation(self) -> dict[str, Any]:    
+    @property
+    def tactile_observation_features(self) -> dict:
+        return {key: value for robot in self.robots.values()
+                for key, value in robot.tactile_observation_features.items()}
+
+    def get_observation(self) -> dict[str, Any]:
         observations = {}
+        timings = {}
         for robot in self.robots.values():
             observations.update(robot.get_observation())
+            timings.update({f"{robot.prefix}{name}": timing for name, timing in
+                            getattr(robot, "_last_observation_sync_timing", {}).get("camera", {}).items()})
+        self._last_observation_sync_timing = {"camera": timings}
         return observations
 
     def tactile_stream_names(self) -> tuple[str, ...]:
@@ -155,6 +188,20 @@ class MultipleUFRobot(Robot):
         return samples
 
     def send_action(self, action: dict[str, Any]) -> dict[str, Any]:
+        active = action.get("_spacemouse_active_arms")
+        if active is not None:
+            sent = {key: value for key, value in action.items() if not key.startswith("_")}
+            try:
+                for name in active:
+                    robot = self.robots[name]
+                    subset = {key: value for key, value in sent.items() if key.startswith(f"{name}.")}
+                    actual = robot.send_action({**subset, "_pose_is_rpy": True})
+                    if isinstance(actual, dict):
+                        sent.update({key: value for key, value in actual.items() if key in sent})
+            except BaseException:
+                self.pause_motion()
+                raise
+            return sent
         if self._is_async_action:
             for key, robot in self.robots.items():
                 action_subset = {k: v for k, v in action.items() if k.startswith(f"{key}.")}

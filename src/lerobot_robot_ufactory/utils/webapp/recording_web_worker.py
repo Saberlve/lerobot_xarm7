@@ -25,7 +25,7 @@ def worker_main(project, folder, session_id, connection, images, options):
     preview = None
     try:
         from lerobot_robot_ufactory.utils.webapp.recording_web_config import (
-            validate_text,
+            validate_text, camera_configs,
         )
         raw, cfg = validate_text((folder / "effective.yaml").read_text())
         if options["dataset_mode"] == "postprocess":
@@ -42,7 +42,7 @@ def worker_main(project, folder, session_id, connection, images, options):
                                stage="Postprocessing complete")
             return
         from lerobot_robot_ufactory.utils.webapp.web_preview import RecordingWebPreview
-        camera_types = {name: camera["type"] for name, camera in raw["robot"].get("cameras", {}).items()}
+        camera_types = {name: camera["type"] for name, camera in camera_configs(raw["robot"]).items()}
         preview = RecordingWebPreview(cfg.web_preview, camera_types=camera_types)
 
         def publish_jpeg(name, jpeg, timestamp):
@@ -54,7 +54,7 @@ def worker_main(project, folder, session_id, connection, images, options):
         preview.set_subscriptions(options.get("cameras", []))
         control.preview = preview
         if options.get("simulate"):
-            _simulate(cfg, control, preview, folder)
+            _simulate(cfg, control, preview, folder, camera_types)
         else:
             from lerobot_robot_ufactory.scripts.uf_lerobot_record import record
             cfg.resume = options["dataset_mode"] == "resume"
@@ -110,7 +110,7 @@ def prepare_web_postprocess(project, cfg, raw, options):
         raise RuntimeError(status["reason"] or "No raw episodes need postprocessing")
 
 
-def _simulate(cfg, control, preview, folder):
+def _simulate(cfg, control, preview, folder, camera_types=None):
     """UI acceptance mode: synthetic cameras and records in the session folder only."""
     import numpy as np
 
@@ -165,7 +165,10 @@ def _simulate(cfg, control, preview, folder):
             if pressed and self.config.joint_precision_mode_enabled:
                 self._joint_precision_active = not self._joint_precision_active
 
-    teleop = Teleop()
+    from lerobot_robot_ufactory.utils.webapp.recording_web_config import DUAL_SPACEMOUSE
+
+    teleop = (SimpleNamespace(config=cfg.teleop, _xy_plane_mode=SimpleNamespace(active=False))
+              if cfg.teleop.type == DUAL_SPACEMOUSE else Teleop())
     control.bind(teleop)
     preview.start_encoder()
     count = 0
@@ -177,13 +180,15 @@ def _simulate(cfg, control, preview, folder):
             return
         camera_at = time.monotonic() + 1 / max(cfg.web_preview.fps, 1)
         values = {}
-        for i, name in enumerate(cfg.robot.cameras):
+        for i, name in enumerate(cfg.robot.cameras if camera_types is None else camera_types):
             frame = np.zeros((240, 320, 3), dtype=np.uint8)
             frame[:, :, i % 3] = 70 + int(time.monotonic() * 20) % 180
             values[name] = frame
         preview.publish(values)
 
     print("SIMULATION: no robot/camera devices or configured datasets will be touched", flush=True)
+    if control.state.get("teleop_type") == "spacemouse":
+        control.progress(spacemouse_inputs={"left": True, "right": True})
     control.transition("ready", stage="SIMULATION / synthetic cameras")
     while not control.events["stop_recording"] and count < cfg.dataset.num_episodes:
         action = control.wait_action(frames)

@@ -24,6 +24,9 @@ def make_teleoperator_from_config(config: TeleoperatorConfig) -> Teleoperator:
     elif config.type == "uf::pika_teleop":
         from .pika_teleop import PikaTeleop
         return PikaTeleop(config)
+    elif config.type == "uf::dual_spacemouse_teleop":
+        from .space_mouse import DualSpaceMouseTeleop
+        return DualSpaceMouseTeleop(config)
     elif config.type == "uf::spacemouse_teleop":
         from .space_mouse import SpaceMouseTeleop
         return SpaceMouseTeleop(config)

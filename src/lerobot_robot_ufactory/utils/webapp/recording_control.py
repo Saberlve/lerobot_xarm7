@@ -117,7 +117,9 @@ class RecordingControl:
     def bind(self, teleop):
         self.teleop = teleop
         cfg = getattr(teleop, "config", None)
-        self.state.update(gripper_mode=getattr(cfg, "gripper_control_mode", "keyboard"),
+        space = getattr(cfg, "type", "") == "uf::dual_spacemouse_teleop"
+        self.state.update(teleop_type="spacemouse" if space else "gello",
+                          gripper_mode="spacemouse" if space else getattr(cfg, "gripper_control_mode", "keyboard"),
                           j7_keyboard_enabled=getattr(cfg, "joint7_keyboard_mode_enabled", False),
                           j7_keyboard_hold_to_rotate=getattr(cfg, "joint7_keyboard_hold_to_rotate", False),
                           j7_keyboard_angle_deg=getattr(cfg, "joint7_keyboard_angle_deg", 120.0),
@@ -206,8 +208,9 @@ class RecordingControl:
                     if message["pressed"] and (phase != "recording" or self.state["gripper_mode"] != "keyboard"):
                         raise ValueError("Web gripper control is unavailable")
                     self.keys[message["key"]] = message["pressed"]
-                    if self.teleop is not None:
-                        self.teleop.set_gripper_keyboard_state(**self.keys)
+                    setter = getattr(self.teleop, "set_gripper_keyboard_state", None)
+                    if setter is not None:
+                        setter(**self.keys)
                 elif action == "xy_plane_mode":
                     if phase != "recording" or not self.state["xy_plane_enabled"]:
                         raise ValueError("XY-plane mode can only be switched during supported recording")
@@ -245,7 +248,8 @@ class RecordingControl:
                 elif action == "start":
                     if phase != "ready":
                         raise ValueError("Start requires ready state")
-                    self.transition("resetting", stage="Preparing episode / aligning GELLO")
+                    self.transition("resetting", stage="Preparing episode" if self.state.get("teleop_type") == "spacemouse"
+                                    else "Preparing episode / aligning GELLO")
                     self.actions.put_nowait("start")
                 elif action in ("save", "discard"):
                     if phase not in ("recording", "paused"):
@@ -335,6 +339,10 @@ def controlled_recording(
     def idle_preview():
         nonlocal preview_at, preview_warning_at
         now = time.monotonic()
+        if now >= preview_at:
+            read_inputs = getattr(teleop, "idle_inputs", None)
+            if read_inputs is not None:
+                control.progress(spacemouse_inputs=read_inputs())
         if preview is not None and now >= preview_at:
             preview_at = now + 0.2
             try:
@@ -411,6 +419,8 @@ def controlled_recording(
                     continue
                 except RuntimeError as exc:
                     teleop.set_teleop_enabled(False)
+                    if getattr(teleop, "action_from_observation", None) is not None:
+                        robot.pause_motion()
                     control.transition("ready", error=str(exc), has_unsaved=False,
                                        stage="Robot preparation failed; check controller before retry")
                     continue
@@ -483,7 +493,9 @@ def controlled_recording(
                     try:
                         recording._reset_recording_robot(robot,
                             cancel_check=lambda: control.events["pause_recording"])
-                        reset_after_discard = True
+                        reset_after_discard = getattr(teleop, "action_from_observation", None) is None
+                        if not reset_after_discard:
+                            robot.pause_motion()
                     except InterruptedError:
                         reset_after_discard = False
                 else:

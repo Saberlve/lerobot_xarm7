@@ -94,6 +94,13 @@ function key(name, code, repeat=false, typing=false) {
   events[name](event);
   return event;
 }
+assert.ok(html.includes('<title>xArm7 录制工作台</title>'));
+snapshot('ready', { teleop_type: 'spacemouse', spacemouse_inputs: { left: true, right: false } });
+assert.equal(elements.get('start').disabled, true);
+assert.equal(elements.get('jointPanel').classList.contains('hidden'), true);
+snapshot('ready', { teleop_type: 'spacemouse', spacemouse_inputs: { left: true, right: true } });
+assert.equal(elements.get('start').disabled, false);
+assert.match(elements.get('spaceLinks').textContent, /左：已连接 · 右：已连接/);
 snapshot();
 let before = control.sent.length;
 assert.equal(key('keydown', 'KeyC').prevented, true);
