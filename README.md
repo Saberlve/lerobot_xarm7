@@ -446,7 +446,7 @@ This project is released under the Apache License 2.0. See [LICENSE](LICENSE).
 
 ## GELLO web recording console
 
-Run `.venv/bin/uf-lerobot-record-web --port 8769` for configuration management, recording control, and preview on one page. Browser shortcuts and J7-only mode are supported; Photon previews are opt-in. See the [web recording guide](docs/recording_web_en.md).
+Run `.venv/bin/uf-lerobot-record-web --port ` for configuration management, recording control, and preview on one page. Browser shortcuts and J7-only mode are supported; Photon previews are opt-in. See the [web recording guide](docs/recording_web_en.md).
 
 After selecting and saving a configuration, the data postprocessing panel detects pending raw episodes every 5 seconds, with a manual refresh option. Clicking “Exit recording and start postprocessing” (or pressing Esc) discards the unsaved episode, releases devices, and processes saved raw episodes. The top session panel shows a progress bar, converted episode counts, processing stages, and per-camera frame progress. Standalone postprocessing also runs without connecting the robot, GELLO, or cameras. Recording and postprocessing cannot run together. Processing continues if the browser disconnects; failures preserve raw inputs for retry.
 
@@ -460,7 +460,7 @@ N0 客户端不需要安装 VLArmory，也不需要本地 checkpoint 或统计�
 env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY \
     -u http_proxy -u https_proxy -u all_proxy NO_PROXY='*' no_proxy='*' \
     UV_PROJECT_ENVIRONMENT=.venv-n0 uv sync --python 3.10 --extra xense \
-    --default-index https://mirrors.aliyun.com/pypi/simple/
+    --default-index https:8769//mirrors.aliyun.com/pypi/simple/
 .venv/bin/python scripts/uf_starvla_eval.py --config_path config/eval/xarm7_n0_eval.yaml --check_config=true
 # 现有 StarVLA 关节策略入口
 .venv-n0/bin/python scripts/uf_starvla_eval.py --config_path config/eval/xarm7_starvla_eval_config.yaml

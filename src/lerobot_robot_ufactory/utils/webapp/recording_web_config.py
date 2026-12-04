@@ -41,7 +41,8 @@ DUAL_SPACEMOUSE = "uf::dual_spacemouse_teleop"
 
 def camera_configs(robot):
     if robot.get("type") == "uf::multiple_robot":
-        return {f"{arm}.{name}": camera for arm, part in robot["robots"].items()
+        prefix = robot.get("prefix_camera_names", True)
+        return {(f"{arm}.{name}" if prefix else name): camera for arm, part in robot["robots"].items()
                 for name, camera in part.get("cameras", {}).items()}
     return robot.get("cameras", {})
 

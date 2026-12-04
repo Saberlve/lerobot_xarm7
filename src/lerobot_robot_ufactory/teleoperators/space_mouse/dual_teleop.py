@@ -1,25 +1,33 @@
 """Web recorder adapter for the two independent SpaceMouse links."""
 from contextlib import ExitStack
 from dataclasses import dataclass
+import math
 from threading import Event, Lock, Thread
 import time
 
 from lerobot.teleoperators import TeleoperatorConfig
 
 from ..base_teleop import UFBaseTeleop
-from .dual_input import ARM_NAMES, POSE_KEYS, centered, close_clients, listen, poll_inputs, target
-
+from .dual_input import (
+    ARM_NAMES, POSE_KEYS, SpaceMouseButtonChord, centered, close_clients, listen, poll_inputs, target,
+)
 
 @TeleoperatorConfig.register_subclass("uf::dual_spacemouse_teleop")
 @dataclass
 class DualSpaceMouseConfig(TeleoperatorConfig):
     left_port: int = 18765
     right_port: int = 18867
+    translation_speed_mm_s: float = 40.0
+    rotation_speed_deg_s: float = 15.0
 
     def __post_init__(self):
         ports = (self.left_port, self.right_port)
         if len(set(ports)) != len(ports) or any(not 1024 <= port <= 65535 for port in ports):
             raise ValueError("Select distinct unprivileged SpaceMouse ports")
+        for field in ("translation_speed_mm_s", "rotation_speed_deg_s"):
+            value = getattr(self, field)
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError(f"{field} must be finite and positive")
 
 
 class DualSpaceMouseLinkError(RuntimeError):
@@ -41,6 +49,9 @@ class DualSpaceMouseTeleop(UFBaseTeleop):
         self.lock = Lock()
         self.stop = Event()
         self.inputs = {}
+        self.commands = {}
+        self.buttons = {name: SpaceMouseButtonChord() for name in ARM_NAMES}
+        self.motion_references = {}
         self.pressed = {}
         self.updated_at = 0.0
         self.fault = False
@@ -95,10 +106,18 @@ class DualSpaceMouseTeleop(UFBaseTeleop):
             with self.lock:
                 self.inputs = inputs
                 self.updated_at = time.monotonic()
+                self.commands.clear()
+                for name, (axes, held, pressed) in inputs.items():
+                    buttons = self.buttons[name]
+                    held, pressed, chord = buttons.update(held, pressed, self.updated_at)
+                    if chord:
+                        self.pressed.pop(name, None)
+                        axes = axes * 0
+                    self.commands[name] = (axes, held, buttons.mode_version)
+                    if self.enabled:
+                        self.pressed[name] = self.pressed.get(name, 0) | pressed
                 if self.enabled:
                     self.fault |= set(inputs) != set(ARM_NAMES)
-                    for name, (_, _, pressed) in inputs.items():
-                        self.pressed[name] = self.pressed.get(name, 0) | pressed
             self.stop.wait(0.01)
 
     def disconnect(self):
@@ -114,6 +133,11 @@ class DualSpaceMouseTeleop(UFBaseTeleop):
             self.enabled = enabled
             self.fault = False
             self.pressed.clear()
+            self.motion_references.clear()
+
+    def rotation_modes(self):
+        with self.lock:
+            return {name: bool(buttons.mode_version % 2) for name, buttons in self.buttons.items()}
 
     def idle_inputs(self):
         with self.lock:
@@ -137,10 +161,11 @@ class DualSpaceMouseTeleop(UFBaseTeleop):
             if not self.enabled or self.fault or time.monotonic() - self.updated_at > 0.2:
                 raise DualSpaceMouseLinkError("SpaceMouse input lost or stale; reconnect both clients")
             inputs = {name: (axes, held, self.pressed.get(name, 0))
-                      for name, (axes, held, _) in self.inputs.items()}
+                      for name, (axes, held, _) in self.commands.items()}
+            mode_versions = {name: version for name, (_, _, version) in self.commands.items()}
             self.pressed.clear()
 
-        action = {"_pose_is_rpy": True}
+        action = {"_pose_is_rpy": True, "_cartesian_speed_mm_s": self.config.translation_speed_mm_s}
         active = []
         for name in ARM_NAMES:
             arm = self.robot.robots[name]
@@ -153,7 +178,23 @@ class DualSpaceMouseTeleop(UFBaseTeleop):
                 feedback[gripper] = arm._last_gripper_command
                 if feedback[gripper] is None:
                     feedback[gripper] = obs[gripper]
-            command = target(name, inputs[name], feedback, arm_config, self.fps)
+            with self.lock:
+                mode_version = mode_versions[name]
+                if mode_version != self.buttons[name].mode_version:
+                    action.update(feedback)
+                    continue
+                version, reference = self.motion_references.get(name, (None, None))
+                if version != mode_version:
+                    reference = tuple(sdk_pose)
+                    self.motion_references[name] = (mode_version, reference)
+            rotation_only = bool(mode_version % 2)
+            command = target(
+                name, inputs[name], feedback, arm_config, self.fps,
+                position_lock=reference[:3] if rotation_only else None,
+                orientation_lock=None if rotation_only else reference[3:],
+                linear_speed_mm_s=min(arm_config.max_linear_velocity, self.config.translation_speed_mm_s),
+                rotation_speed_deg_s=self.config.rotation_speed_deg_s,
+            )
             if command is not None:
                 active.append(name)
             action.update(command or feedback)

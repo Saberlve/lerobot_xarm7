@@ -469,7 +469,7 @@ lerobot_xarm7/
    .venv/bin/python scripts/uf_dual_spacemouse.py
    ```
 
-3. 使用 `--config config/spacemouse/dual_xarm7_teleop.yaml --check-config` 检查配置。工位就绪后，用相同配置将 `--check-config` 替换为 `--execute`。两只都需先归中并松开按键。会话启用后，拨动六轴帽控制对应机械臂。左键闭合夹爪，右键张开，同时按下时闭合优先。输入断线会结束会话，Ctrl+C 退出。
+3. 使用 `--config config/spacemouse/xarm7_spacemouse_base.yaml --check-config` 检查配置。工位就绪后，用相同配置将 `--check-config` 替换为 `--execute`。两只都需先归中并松开按键。会话启用后，拨动六轴帽控制对应机械臂。按住左键逐步闭合夹爪，按住右键逐步张开，松开或同时按住两键时保持。输入断线会结束会话，Ctrl+C 退出。
 
 ### 双臂 starVLA
 
@@ -484,7 +484,7 @@ lerobot_xarm7/
 ### xArm7 录制工作台
 
 启动已有的 `uf-lerobot-record-web` 工作台，配置列表会同时列出 GELLO 和
-`spacemouse/dual_xarm7_web_record.yaml`。用 YAML 编辑器按工位填写双臂 IP、相机和
+`spacemouse/xarm7_spacemouse_base.yaml`。用 YAML 编辑器按工位填写双臂 IP、相机和
 TCP 高度下限。启动会话后再连接两路客户端，等网页显示左右均已连接，归中并松开按键后点击「开始」。
-开始、预览、保存、丢弃和后处理均使用同一工作台。SpaceMouse 相机名称带有 `left.` 或
-`right.` 前缀。使用 `--simulate` 可检查页面流程。
+开始、预览、保存、丢弃和后处理均使用同一工作台。Base 配置用 `left`、`head`、`right`
+作为相机键；打开独立 RealSense 预览时，先释放相机再启动带相机的录制。使用 `--simulate` 可检查页面流程。

@@ -25,7 +25,7 @@ class MultipleUFRobot(Robot):
         self.action_threads = {}
         for key, robot_config in self.config.robots.items():
             robot_config.cameras_args = self.config.cameras_args
-            robot = UFRobot(robot_config, prefix=key)
+            robot = UFRobot(robot_config, prefix=key, prefix_camera_names=config.prefix_camera_names)
             self.robots[key] = robot
             if self._is_async_action:
                 action_queue = queue.Queue()
@@ -35,7 +35,7 @@ class MultipleUFRobot(Robot):
                 # action_thread.start()
         self.cameras = {}
         for robot in self.robots.values():
-            self.cameras.update({f'{robot.prefix}{name}': camera for name, camera in robot.cameras.items()})
+            self.cameras.update({f'{robot.camera_prefix}{name}': camera for name, camera in robot.cameras.items()})
 
     def run_action_loop(self, action_queue: queue.Queue, robot: Robot):
         while robot.is_connected:
@@ -163,7 +163,7 @@ class MultipleUFRobot(Robot):
         timings = {}
         for robot in self.robots.values():
             observations.update(robot.get_observation())
-            timings.update({f"{robot.prefix}{name}": timing for name, timing in
+            timings.update({f"{robot.camera_prefix}{name}": timing for name, timing in
                             getattr(robot, "_last_observation_sync_timing", {}).get("camera", {}).items()})
         self._last_observation_sync_timing = {"camera": timings}
         return observations
@@ -191,11 +191,14 @@ class MultipleUFRobot(Robot):
         active = action.get("_spacemouse_active_arms")
         if active is not None:
             sent = {key: value for key, value in action.items() if not key.startswith("_")}
+            cartesian_options = {"_pose_is_rpy": True}
+            if "_cartesian_speed_mm_s" in action:
+                cartesian_options["_cartesian_speed_mm_s"] = action["_cartesian_speed_mm_s"]
             try:
                 for name in active:
                     robot = self.robots[name]
                     subset = {key: value for key, value in sent.items() if key.startswith(f"{name}.")}
-                    actual = robot.send_action({**subset, "_pose_is_rpy": True})
+                    actual = robot.send_action({**subset, **cartesian_options})
                     if isinstance(actual, dict):
                         sent.update({key: value for key, value in actual.items() if key in sent})
             except BaseException:

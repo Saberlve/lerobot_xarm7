@@ -12,6 +12,41 @@ POSE_KEYS = tuple(f"pose.{key}" for key in ("x", "y", "z", "rx", "ry", "rz"))
 SAMPLE = Struct("!6fII")
 CLOSE_GRIPPER = 1 << 0
 OPEN_GRIPPER = 1 << 1
+GRIPPER_BUTTONS = CLOSE_GRIPPER | OPEN_GRIPPER
+CHORD_WINDOW_S = 0.08
+LINEAR_INPUT_SPEED_MM_S = 20.0
+LINEAR_LOOKAHEAD_S = 0.2
+ANGULAR_LOOKAHEAD_S = 0.2
+
+
+class SpaceMouseButtonChord:
+    """Reserve a two-button press for switching modes on this mouse."""
+
+    def __init__(self):
+        self.held = 0
+        self.single_since = 0.0
+        self.pending = 0
+        self.chord = False
+        self.mode_version = 0
+
+    def update(self, held, pressed, now):
+        held &= GRIPPER_BUTTONS
+        if held == GRIPPER_BUTTONS or self.chord:
+            if not self.chord:
+                self.mode_version += 1
+            self.chord = bool(held)
+            self.held = self.pending = 0
+            return 0, 0, True
+
+        if held != self.held:
+            self.single_since = now
+            self.held = held
+        self.pending |= pressed & GRIPPER_BUTTONS
+        if held and now - self.single_since < CHORD_WINDOW_S:
+            return 0, 0, False
+        taps = self.pending
+        self.pending = 0
+        return held, taps, False
 
 
 def sample(connection):
@@ -33,29 +68,47 @@ def sample(connection):
     return np.asarray(axes), held, pressed
 
 
-def target(name, inputs, obs, arm, fps):
+def target(name, inputs, obs, arm, fps, *, position_lock=None, orientation_lock=None,
+           linear_speed_mm_s=LINEAR_INPUT_SPEED_MM_S, rotation_speed_deg_s=15.0):
     axes, held, pressed = inputs
     axes = np.where(np.abs(axes) >= 0.08, axes, 0)
+    if position_lock is not None:
+        axes[:3] = 0
+    if orientation_lock is not None:
+        axes[3:] = 0
     buttons = held | pressed
-    grip = None
+    grip_direction = 0
     if arm.gripper_type != 0:
-        if buttons & CLOSE_GRIPPER:
-            grip = 1.0
-        elif buttons & OPEN_GRIPPER:
-            grip = 0.0
-    if not axes.any() and grip is None:
+        grip_direction = bool(buttons & CLOSE_GRIPPER) - bool(buttons & OPEN_GRIPPER)
+    if not axes.any() and not grip_direction:
         return None
     pose = np.array([obs[f"{name}.{key}"] for key in POSE_KEYS], dtype=float)
     if not np.isfinite(pose).all():
         raise ValueError(f"{name}: invalid TCP feedback")
-    pose[:3] += axes[:3] * (20 / fps)
+    if position_lock is not None:
+        pose[:3] = position_lock
+    if orientation_lock is not None:
+        pose[3:] = orientation_lock
+    translation = axes[:3]
+    # Give mode 7's planner a short target lead even at small stick deflections.
+    # Bound the total position step, including diagonal inputs.
+    distance = linear_speed_mm_s * LINEAR_LOOKAHEAD_S
+    offset = translation * (distance / max(1.0, np.linalg.norm(translation)))
+    if pose[2] >= arm.min_tcp_z_mm:
+        offset[2] = max(offset[2], arm.min_tcp_z_mm - pose[2])
+    pose[:3] += offset
     if pose[2] < arm.min_tcp_z_mm:
         return None
-    if axes[3:].any():
+    angular_input = axes[3:]
+    if angular_input.any():
         from .rotation import sdk_rpy_pose
         from lerobot_robot_ufactory.robots.uf_robot.local_kinematics import xarm_rpy_transform
 
-        rotation = xarm_rpy_transform(np.r_[np.zeros(3), axes[3:] * np.deg2rad(10 / fps)])
+        angles = angular_input * np.deg2rad(10 / fps)
+        if position_lock is not None:
+            lead_deg = rotation_speed_deg_s * ANGULAR_LOOKAHEAD_S
+            angles = angular_input * (np.deg2rad(lead_deg) / max(1.0, np.linalg.norm(angular_input)))
+        rotation = xarm_rpy_transform(np.r_[np.zeros(3), angles])
         goal = xarm_rpy_transform(pose)
         goal[:3, :3] = rotation[:3, :3] @ goal[:3, :3]
         pose[3:] = sdk_rpy_pose(goal)[3:]
@@ -65,7 +118,10 @@ def target(name, inputs, obs, arm, fps):
         gripper = float(obs[f"{name}.gripper.pos"])
         if not np.isfinite(gripper) or not 0 <= gripper <= 1:
             raise ValueError(f"{name}: invalid gripper feedback")
-        command[f"{name}.gripper.pos"] = gripper if grip is None else grip
+        # Targets advance from the last accepted position at the gripper's update rate.
+        interval = max(1 / fps, arm.gripper_command_interval_s)
+        step = grip_direction * arm.manual_gripper_speed * interval
+        command[f"{name}.gripper.pos"] = float(np.clip(gripper + step, 0, 1))
     return command
 
 

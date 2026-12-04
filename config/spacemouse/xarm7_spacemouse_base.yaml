@@ -1,0 +1,83 @@
+# Base recording configuration for two xArm7s and two SpaceMouse clients.
+# Start uf-lerobot-record-web from the project root and select this profile.
+
+defer_processing: true
+synchronize: true
+
+robot:
+  type: uf::multiple_robot
+  async_connect: false
+  async_configure: false
+  async_action: false
+  prefix_camera_names: false
+  robots:
+    left:
+      type: uf::robot
+      robot_ip: "192.168.1.229"
+      robot_dof: 7
+      control_space: cartesian
+      min_tcp_z_mm: 100
+      max_linear_velocity: 40  # Per-arm xArm Cartesian speed limit (mm/s).
+      gripper_type: 2
+      manual_gripper_speed: 0.5  # Normalized gripper travel per second.
+      gripper_command_interval_s: 0.1
+      cameras:
+        left:
+          type: intelrealsense
+          serial_number_or_name: "262722071755"
+          width: 640
+          height: 480
+          fps: 15
+        head:
+          type: intelrealsense
+          serial_number_or_name: "263022073488"
+          width: 640
+          height: 480
+          fps: 15
+    right:
+      type: uf::robot
+      robot_ip: "192.168.1.245"
+      robot_dof: 7
+      control_space: cartesian
+      min_tcp_z_mm: 100
+      max_linear_velocity: 40
+      gripper_type: 2
+      manual_gripper_speed: 0.5
+      gripper_command_interval_s: 0.1
+      cameras:
+        right:
+          type: intelrealsense
+          serial_number_or_name: "242622070583"
+          width: 640
+          height: 480
+          fps: 15
+
+teleop:
+  type: uf::dual_spacemouse_teleop
+  left_port: 18765
+  right_port: 18867
+  # Full deflection. Each arm's max_linear_velocity also limits its translation.
+  translation_speed_mm_s: 40.0
+  # Full-deflection angular input scaling. A 0.2 s lookahead gives a 3 degree target lead.
+  rotation_speed_deg_s: 15.0
+
+# Preview of cameras configured for recording. The local live camera may be viewed separately
+# in the same console without adding a camera to the dataset.
+web_preview:
+  enabled: true
+  host: "127.0.0.1"
+  port: 8769
+  fps: 8
+  width: 480
+  jpeg_quality: 65
+
+dataset:
+  root: "datasets/xarm7_spacemouse_base"
+  repo_id: "ufactory/xarm7_spacemouse_base"
+  single_task: "TODO_EDIT_TASK"
+  fps: 20
+  num_episodes: 75
+  episode_time_s: 960
+  num_image_writer_processes: 1
+  num_image_writer_threads_per_camera: 1
+  push_to_hub: false

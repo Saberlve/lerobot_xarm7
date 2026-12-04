@@ -34,7 +34,7 @@ def camera_recording_plan(robot, dataset_fps, *, use_videos=True):
             or fps <= 0
         ):
             raise ValueError(f"Camera {key}: fps must be finite and positive")
-        name = f"{getattr(robot, 'prefix', '')}{key}"
+        name = f"{getattr(robot, 'camera_prefix', getattr(robot, 'prefix', ''))}{key}"
         tactile = hasattr(camera, "samples_between")
         plan[name] = {
             "fps": fps,
@@ -80,7 +80,7 @@ def initial_camera_samples(robot, camera_timing, start, stream_names):
     }
     result = {}
     for key, camera in getattr(robot, "cameras", {}).items():
-        name = f"{getattr(robot, 'prefix', '')}{key}"
+        name = f"{getattr(robot, 'camera_prefix', getattr(robot, 'prefix', ''))}{key}"
         timing = timings.get(name, {})
         capture_s = timing.get("capture_monotonic_s")
         if name not in stream_names or capture_s is None or capture_s > start:
@@ -132,7 +132,7 @@ def camera_samples_between(robot, start, end, stream_names):
         }
     result = {}
     for key, camera in getattr(robot, "cameras", {}).items():
-        name = f"{getattr(robot, 'prefix', '')}{key}"
+        name = f"{getattr(robot, 'camera_prefix', getattr(robot, 'prefix', ''))}{key}"
         if name not in stream_names:
             continue
         if hasattr(camera, "samples_between"):

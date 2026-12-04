@@ -55,6 +55,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="web server bind address (default: 0.0.0.0; use 127.0.0.1 for local-only access)",
     )
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="web server port")
+    parser.add_argument("--preview-origin", action="append", default=[],
+                        help="allow this web origin to read the camera inventory")
+    parser.add_argument("--label", action="append", default=[], metavar="SERIAL=NAME",
+                        help="display a name for this camera serial")
     parser.add_argument(
         "--no-display",
         action="store_true",
@@ -206,17 +210,19 @@ class _CameraFeed:
 
 
 class _PreviewState:
-    def __init__(self, feeds: list[_CameraFeed], selected: list[str], fps: int) -> None:
+    def __init__(self, feeds: list[_CameraFeed], selected: list[str], fps: int,
+                 labels: dict[str, str] | None = None) -> None:
         self.feeds = {feed.device.serial: feed for feed in feeds}
         self.selected = set(selected)
         self.fps = fps
+        self.labels = labels or {}
 
     def get_feed(self, serial: str | None) -> _CameraFeed | None:
         return self.feeds.get(serial) if serial else None
 
     def device_status(self) -> list[dict[str, Any]]:
         return [
-            feed.status(feed.device.serial in self.selected)
+            {**feed.status(feed.device.serial in self.selected), "label": self.labels.get(feed.device.serial)}
             for feed in self.feeds.values()
         ]
 
@@ -357,12 +363,18 @@ refresh();
 
 class _PreviewHandler(http.server.BaseHTTPRequestHandler):
     state: _PreviewState
+    preview_origins: tuple[str, ...] = ()
 
-    def _send_bytes(self, status: int, content_type: str, body: bytes) -> None:
+    def _send_bytes(self, status: int, content_type: str, body: bytes, *, inventory=False) -> None:
         try:
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
+            if inventory:
+                self.send_header("Vary", "Origin")
+                origin = self.headers.get("Origin")
+                if origin in self.preview_origins:
+                    self.send_header("Access-Control-Allow-Origin", origin)
             self.end_headers()
             self.wfile.write(body)
             self.wfile.flush()
@@ -387,6 +399,7 @@ class _PreviewHandler(http.server.BaseHTTPRequestHandler):
                 200,
                 "application/json; charset=utf-8",
                 self._json(self.state.device_status(), include_fps=True),
+                inventory=True,
             )
             return
         if path == "/stream":
@@ -442,9 +455,10 @@ class _PreviewHandler(http.server.BaseHTTPRequestHandler):
 
 
 def start_web_server(
-    state: _PreviewState, host: str, port: int
+    state: _PreviewState, host: str, port: int, preview_origins: tuple[str, ...] = ()
 ) -> http.server.ThreadingHTTPServer:
-    handler = type("RealSensePreviewHandler", (_PreviewHandler,), {"state": state})
+    handler = type("RealSensePreviewHandler", (_PreviewHandler,),
+                   {"state": state, "preview_origins": preview_origins})
     server = http.server.ThreadingHTTPServer((host, port), handler)
     server.daemon_threads = True
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -491,6 +505,12 @@ def main() -> None:
     args = parse_args()
     if args.fps <= 0:
         raise SystemExit("FPS must be positive")
+    labels = {}
+    for item in args.label:
+        serial, separator, label = item.partition("=")
+        if not separator or not serial or not label.strip():
+            raise SystemExit("Camera labels must use SERIAL=NAME")
+        labels[serial] = label.strip()
 
     if args.no_display:
         backend = "none"
@@ -504,6 +524,7 @@ def main() -> None:
     if requested:
         requested_set = set(requested)
         devices = [device for device in devices if device.serial in requested_set]
+        devices.sort(key=lambda device: requested.index(device.serial))
         missing = sorted(requested_set - {device.serial for device in devices})
         if missing:
             print(f"Requested cameras not found: {', '.join(missing)}")
@@ -523,11 +544,11 @@ def main() -> None:
         feeds.append(feed)
 
     initially_selected = requested or ([feeds[0].device.serial] if feeds else [])
-    state = _PreviewState(feeds, initially_selected, args.fps)
+    state = _PreviewState(feeds, initially_selected, args.fps, labels)
     web_server = None
 
     if backend == "web":
-        web_server = start_web_server(state, args.host, args.port)
+        web_server = start_web_server(state, args.host, args.port, tuple(args.preview_origin))
     elif backend == "opencv":
         print("Press q or Esc to exit.")
 

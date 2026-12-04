@@ -176,10 +176,11 @@ class UFRobot(Robot, Thread):
     config_class = UFRobotConfig
     name = "UFACTORY Robot"
 
-    def __init__(self, config: UFRobotConfig, prefix=''):
+    def __init__(self, config: UFRobotConfig, prefix='', *, prefix_camera_names=True):
         super().__init__(config)
         Thread.__init__(self)
         self.prefix = '' if not prefix else f"{prefix}."
+        self.camera_prefix = self.prefix if prefix_camera_names else ""
         self.config = config
         self._dof = config.robot_dof 
         if self._dof == None or (not self._dof in (5,6,7)):
@@ -341,8 +342,7 @@ class UFRobot(Robot, Thread):
         for cam_key, cam in self.cameras.items():
             camera_width = self.camera_width if self.camera_width != 0 else cam.width
             camera_height = self.camera_height if self.camera_height != 0 else cam.height
-            cam_ft[f"{self.prefix}{cam_key}"] = (camera_height, camera_width, 3)
-            # cam_ft[f"{self.prefix}{cam_key}"] = (cam.height, cam.width, 3)
+            cam_ft[f"{self.camera_prefix}{cam_key}"] = (camera_height, camera_width, 3)
         return cam_ft
 
     @property
@@ -357,7 +357,7 @@ class UFRobot(Robot, Thread):
         for camera_key, camera in self.cameras.items():
             if not getattr(camera, "saves_marker_motion_3d", False):
                 continue
-            base_key = f"observation.{self.prefix}{camera_key}"
+            base_key = f"observation.{self.camera_prefix}{camera_key}"
             features[f"{base_key}.{camera.motion_3d_feature_key}"] = {
                 "dtype": "float32",
                 "shape": (
@@ -583,16 +583,16 @@ class UFRobot(Robot, Thread):
                 sync_offset_ms=abs(signed_offset_ms),
                 sync_signed_offset_ms=signed_offset_ms,
             )
-            timing["camera_stream_name"] = f"{self.prefix}{key}"
+            timing["camera_stream_name"] = f"{self.camera_prefix}{key}"
             if hasattr(self.cameras[key], "samples_between"):
-                timing["tactile_stream_name"] = f"{self.prefix}{key}"
+                timing["tactile_stream_name"] = f"{self.camera_prefix}{key}"
             result[key] = frame, timing
         return result
 
     def tactile_stream_names(self) -> tuple[str, ...]:
         """Return raw tactile sidecar names, including a multi-arm prefix."""
         return tuple(
-            f"{self.prefix}{key}"
+            f"{self.camera_prefix}{key}"
             for key, camera in self.cameras.items()
             if hasattr(camera, "samples_between")
         )
@@ -606,7 +606,7 @@ class UFRobot(Robot, Thread):
         result = {}
         for key, camera in self.cameras.items():
             if hasattr(camera, "samples_between"):
-                result[f"{self.prefix}{key}"] = camera.samples_between(
+                result[f"{self.camera_prefix}{key}"] = camera.samples_between(
                     start_monotonic_s,
                     end_monotonic_s,
                     self.config.sync_wait_ms,
@@ -682,13 +682,13 @@ class UFRobot(Robot, Thread):
                                 frame, (width, height), interpolation=cv2.INTER_AREA
                             )
 
-                        obs_dict[f"{self.prefix}{camera_key}"] = frame
+                        obs_dict[f"{self.camera_prefix}{camera_key}"] = frame
                         if getattr(camera, "saves_marker_motion_3d", False):
                             motion_key = camera.motion_3d_feature_key
-                            obs_dict[f"{self.prefix}{camera_key}.{motion_key}"] = (
+                            obs_dict[f"{self.camera_prefix}{camera_key}.{motion_key}"] = (
                                 sample_timing[motion_key]
                             )
-                            obs_dict[f"{self.prefix}{camera_key}.sensor_timestamp"] = (
+                            obs_dict[f"{self.camera_prefix}{camera_key}.sensor_timestamp"] = (
                                 sample_timing["sensor_timestamp_s"]
                             )
                         camera_timing[camera_key] = {
@@ -1402,12 +1402,12 @@ class UFRobot(Robot, Thread):
                 camera_height = self.camera_height if self.camera_height != 0 else shape[0]
                 import cv2
                 frame = cv2.resize(frame, (camera_width, camera_height), interpolation=cv2.INTER_AREA)
-            obs_dict[f"{self.prefix}{cam_key}"] = frame
+            obs_dict[f"{self.camera_prefix}{cam_key}"] = frame
             if getattr(cam, "saves_marker_motion_3d", False):
-                obs_dict[f"{self.prefix}{cam_key}.{cam.motion_3d_feature_key}"] = sample_timing[
+                obs_dict[f"{self.camera_prefix}{cam_key}.{cam.motion_3d_feature_key}"] = sample_timing[
                     cam.motion_3d_feature_key
                 ]
-                obs_dict[f"{self.prefix}{cam_key}.sensor_timestamp"] = sample_timing[
+                obs_dict[f"{self.camera_prefix}{cam_key}.sensor_timestamp"] = sample_timing[
                     "sensor_timestamp_s"
                 ]
             camera_timing[cam_key] = {
@@ -1534,12 +1534,12 @@ class UFRobot(Robot, Thread):
                 width = self.camera_width if self.camera_width != 0 else shape[1]
                 height = self.camera_height if self.camera_height != 0 else shape[0]
                 frame = cv2.resize(frame, (width, height), interpolation=cv2.INTER_AREA)
-            obs_dict[f"{self.prefix}{camera_key}"] = frame
+            obs_dict[f"{self.camera_prefix}{camera_key}"] = frame
             if getattr(camera, "saves_marker_motion_3d", False):
-                obs_dict[f"{self.prefix}{camera_key}.{camera.motion_3d_feature_key}"] = sample_timing[
+                obs_dict[f"{self.camera_prefix}{camera_key}.{camera.motion_3d_feature_key}"] = sample_timing[
                     camera.motion_3d_feature_key
                 ]
-                obs_dict[f"{self.prefix}{camera_key}.sensor_timestamp"] = sample_timing[
+                obs_dict[f"{self.camera_prefix}{camera_key}.sensor_timestamp"] = sample_timing[
                     "sensor_timestamp_s"
                 ]
             camera_timing[camera_key] = {
@@ -2003,7 +2003,10 @@ class UFRobot(Robot, Thread):
                 self._check_motion_code("set_servo_angle", code)
                 self._last_arm_dispatch = dict(status='sent', space='joint', target=safe_cmd[:self._dof].tolist())
         elif self._control_space == "cartesian":
-            lin_spd = self._max_linear_velocity
+            requested_speed = float(action.get("_cartesian_speed_mm_s", self._max_linear_velocity))
+            if not np.isfinite(requested_speed) or requested_speed <= 0:
+                raise ValueError("Cartesian speed must be finite and positive")
+            lin_spd = min(requested_speed, self._max_linear_velocity)
 
             if not self._rt_report_normal:
                 raise ConnectionError("RT Report for target robot NOT READY! ")

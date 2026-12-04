@@ -87,6 +87,11 @@ class RecordingControl:
             mode_changed = False
             self.state.update(values)
             if self.teleop is not None:
+                read_modes = getattr(self.teleop, "rotation_modes", None)
+                if read_modes is not None:
+                    modes = read_modes()
+                    mode_changed = modes != self.state.get("spacemouse_rotation_modes")
+                    self.state["spacemouse_rotation_modes"] = modes
                 mode = "j7" if getattr(self.teleop, "_joint7_only_active", False) else "all"
                 if getattr(getattr(self.teleop, "_xy_plane_mode", None), "active", False):
                     mode = "xy"

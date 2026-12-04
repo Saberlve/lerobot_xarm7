@@ -8,6 +8,7 @@ import pytest
 
 from lerobot_robot_ufactory.robots.uf_robot.uf_robot import TimestampedStateSample, UFRobot
 from lerobot_robot_ufactory.robots.uf_robot.uf_robot_config import UFRobotConfig
+from lerobot_robot_ufactory.robots.uf_robot.multiple_uf_robot import MultipleUFRobot
 
 
 @pytest.fixture
@@ -40,6 +41,18 @@ def test_cartesian_target_uses_absolute_base_frame_mm_and_rpy_radians(robot):
     robot.real_arm.set_position_aa.assert_not_called()
     robot._send_gripper_action.assert_called_once_with(.75)
     assert sent == command()
+
+
+@pytest.mark.parametrize("requested, expected", [(30.0, 30.0), (120.0, 100.0)])
+def test_dual_spacemouse_limits_cartesian_sdk_speed(robot, requested, expected):
+    robot.prefix = "left."
+    group = SimpleNamespace(robots={"left": robot})
+    inputs = {f"left.{key}": value for key, value in command().items() if not key.startswith("_")}
+    sent = MultipleUFRobot.send_action(
+        group, {**inputs, "_spacemouse_active_arms": ("left",), "_cartesian_speed_mm_s": requested},
+    )
+    assert robot.real_arm.set_position.call_args.kwargs["speed"] == expected
+    assert sent == inputs
 
 
 @pytest.mark.parametrize("failure", ["floor", "nonfinite", "mode", "stopped", "sdk"])

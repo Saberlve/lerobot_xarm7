@@ -40,7 +40,7 @@ class UFRobotConfig(RobotConfig):
     sync_history_size: int = 30
     observe_joint_vel: bool = False # only effective in joint control mode
     manual_mode: bool = False  # xArm joint teaching mode; records state and optional gripper actions
-    manual_gripper_speed: float = 0.5  # normalized gripper position per second in manual mode
+    manual_gripper_speed: float = 0.5  # normalized position per second for manual and SpaceMouse buttons
     teach_sensitivity: int | None = None  # xArm teaching sensitivity, valid range: 1-5
     joint_command_mode: int = 6  # xArm online joint trajectory planning
     # start_joints and start_tcp_pose are intentionally disabled.
