@@ -26,6 +26,7 @@ robot:
 dual_joint: true
 action_space: joint
 dry_run: true
+enable_logs: false  # Dual joint deployment does not write joint action logs.
 server_host: "127.0.0.1"
 server_port: 10093
 fps: 20
