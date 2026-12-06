@@ -6,12 +6,13 @@ import struct
 import threading
 import time
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 from aiohttp.test_utils import TestClient, TestServer
 import pytest
 import yaml
 
-from lerobot_robot_ufactory.utils.webapp.uf_lerobot_record_web import create_app, MANAGER_KEY
+from lerobot_robot_ufactory.utils.webapp.uf_lerobot_record_web import create_app, MANAGER_KEY, SessionManager
 from lerobot_robot_ufactory.utils.webapp.recording_control import RecordingControl
 from lerobot_robot_ufactory.utils.webapp.recording_web_config import ConfigStore, ConfigError, Conflict, validate_text
 from lerobot_robot_ufactory.utils.realtime_teleop import RealtimeTeleopController
@@ -880,6 +881,17 @@ def test_dual_spacemouse_simulated_web_session(project, prefix_names):
 
             await act("start")
             await wait_phase(manager, "recording")
+            started = time.time()
+            names.clear()
+            deadline = time.monotonic() + 5
+            while len(names) < len(camera_names):
+                frame = await preview.receive(timeout=max(0.01, deadline - time.monotonic()))
+                assert time.monotonic() < deadline and isinstance(frame.data, bytes), frame
+                size = struct.unpack("!I", frame.data[:4])[0]
+                header = json.loads(frame.data[4:4 + size])
+                if header["timestamp"] >= started:
+                    names.add(header["camera"])
+            assert names == set(camera_names)
             await act("save")
             await wait_phase(manager, "ready")
             assert manager.state["saved"] == 1
@@ -888,5 +900,51 @@ def test_dual_spacemouse_simulated_web_session(project, prefix_names):
             await wait_phase(manager, "finished")
             await preview.close()
             await ws.close()
+
+    asyncio.run(scenario())
+
+
+def test_recording_releases_standby_cameras_then_restores_them(project, monkeypatch):
+    from lerobot_robot_ufactory.utils.webapp import uf_lerobot_record_web as server
+
+    profile = Path(__file__).resolve().parents[1] / "config/spacemouse/xarm7_spacemouse_base.yaml"
+    manager = SessionManager(project, standby_cameras={"head": "263022073488"})
+    item = manager.store.save("spacemouse/base.yaml", profile.read_text(), None)
+    events = []
+    worker = Mock()
+    worker.is_alive.return_value = False
+
+    def start_worker():
+        assert events == ["standby stopped"]
+        worker.is_alive.return_value = True
+        events.append("recording started")
+
+    worker.start.side_effect = start_worker
+    context = SimpleNamespace(
+        Pipe=lambda **kwargs: (Mock(poll=Mock(return_value=False)), Mock()),
+        Process=lambda **kwargs: worker,
+    )
+    monkeypatch.setattr(server.multiprocessing, "get_context", lambda name: context)
+
+    async def stop_preview():
+        events.append("standby stopped")
+
+    monkeypatch.setattr(manager, "stop_standby_preview", stop_preview)
+    monkeypatch.setattr(manager, "start_standby_preview", lambda: events.append("standby restored"))
+
+    async def scenario():
+        manager.owner = "operator"
+        preflight = await manager.inspect(item)
+        await manager.launch({"ticket": preflight["ticket"], "cameras": ["left", "head", "right"]}, "operator")
+        assert manager.standby_preview_suspended
+        worker.is_alive.return_value = False
+        task = asyncio.create_task(manager.monitor())
+        try:
+            await wait_phase(manager, "error")
+            assert events == ["standby stopped", "recording started", "standby restored"]
+            assert not manager.standby_preview_suspended
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     asyncio.run(scenario())

@@ -6,10 +6,14 @@ import asyncio
 from collections import deque
 import hmac
 import json
+import logging
 import multiprocessing
 from pathlib import Path
 import secrets
+import signal
 import struct
+import subprocess
+import sys
 import time
 from uuid import uuid4
 
@@ -23,7 +27,7 @@ from lerobot_robot_ufactory.utils.webapp.recording_web_config import (
 
 
 class SessionManager:
-    def __init__(self, project, simulate=False):
+    def __init__(self, project, simulate=False, standby_cameras=None, console_port=8769):
         self.project = Path(project).resolve()
         self.store = ConfigStore(project)
         self.simulate = simulate
@@ -48,6 +52,37 @@ class SessionManager:
         self.lock = asyncio.Lock()
         self.closing = False
         self.effective = None
+        self.standby_cameras = {} if simulate else standby_cameras or {}
+        self.console_port = console_port
+        self.standby_preview = None
+        self.standby_preview_suspended = False
+
+    def start_standby_preview(self):
+        if not self.standby_cameras or self.closing:
+            return
+        if self.standby_preview is not None and self.standby_preview.poll() is None:
+            return
+        command = [sys.executable, "-u", "-m", "lerobot_robot_ufactory.scripts.uf_realsense_view",
+                   "--host", "127.0.0.1", "--port", "8770", "--fps", "15"]
+        for host in ("127.0.0.1", "localhost"):
+            command.extend(("--preview-origin", f"http://{host}:{self.console_port}"))
+        for name, serial in self.standby_cameras.items():
+            command.extend(("--serial", serial, "--label", f"{serial}={name}"))
+        try:
+            self.standby_preview = subprocess.Popen(command, start_new_session=True)
+        except OSError:
+            logging.getLogger(__name__).exception("Unable to start RealSense standby preview")
+
+    async def stop_standby_preview(self):
+        process = self.standby_preview
+        if process is None or process.poll() is not None:
+            return
+        process.send_signal(signal.SIGINT)
+        try:
+            await asyncio.to_thread(process.wait, 8)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            await asyncio.to_thread(process.wait)
 
     def send(self, message):
         if self.connection is not None and self.process is not None and self.process.is_alive():
@@ -172,9 +207,30 @@ class SessionManager:
             process = context.Process(target=worker_main,
                                       args=(str(self.project), str(folder), sid, child, sender, options),
                                       name="uf-recording-worker")
-            process.start()
-            child.close()
-            sender.close()
+            standby_serials = set(self.standby_cameras.values())
+            handoff = mode != "postprocess" and any(
+                camera["type"] == "intelrealsense"
+                and str(camera.get("serial_number_or_name")) in standby_serials
+                for camera in valid_cameras.values()
+            )
+            try:
+                if handoff:
+                    self.standby_preview_suspended = True
+                    await self.stop_standby_preview()
+                elif self.standby_preview_suspended:
+                    self.standby_preview_suspended = False
+                    self.start_standby_preview()
+                process.start()
+            except BaseException:
+                parent.close()
+                images.close()
+                if handoff:
+                    self.standby_preview_suspended = False
+                    self.start_standby_preview()
+                raise
+            finally:
+                child.close()
+                sender.close()
             self.process, self.connection, self.image_connection = process, parent, images
             self.folder, self.effective = folder, {"path": item["path"], "config": raw,
                                                  "dataset_mode": mode, "dataset": status}
@@ -232,6 +288,11 @@ class SessionManager:
                 if not self.process.is_alive() and self.state["phase"] not in ("finished", "error"):
                     self.state = {**self.state, "phase": "error", "version": self.state["version"] + 1,
                                   "error": f"Worker exited ({self.process.exitcode}); inspect logs"}
+            if self.standby_preview_suspended and self.process is not None and not self.process.is_alive():
+                async with self.lock:
+                    if self.standby_preview_suspended and not self.process.is_alive():
+                        self.standby_preview_suspended = False
+                        self.start_standby_preview()
             tick += 1
             if tick % 4 == 0:
                 await self.broadcast()
@@ -265,6 +326,7 @@ class SessionManager:
             await asyncio.to_thread(self.process.join, 5)
         if self.image_connection is not None:
             self.image_connection.close()
+        await self.stop_standby_preview()
 
 
 MANAGER_KEY = web.AppKey("recording_session_manager", SessionManager)
@@ -436,9 +498,9 @@ async def preview_socket(request):
     return socket
 
 
-def create_app(project, simulate=False):
+def create_app(project, simulate=False, *, standby_cameras=None, console_port=8769):
     app = web.Application(middlewares=[errors], client_max_size=1024 * 1024)
-    manager = SessionManager(project, simulate)
+    manager = SessionManager(project, simulate, standby_cameras, console_port)
     app[MANAGER_KEY] = manager
     app.router.add_get("/", index)
     app.router.add_get("/ws/control", control_socket)
@@ -450,6 +512,7 @@ def create_app(project, simulate=False):
     app.router.add_delete("/api/config", api)
 
     async def lifecycle(app):
+        manager.start_standby_preview()
         task = asyncio.create_task(manager.monitor())
         yield
         await manager.shutdown()
@@ -466,8 +529,17 @@ def main():
     parser.add_argument("--port", type=int, default=8769)
     parser.add_argument("--project", type=Path, default=Path(__file__).resolve().parents[4])
     parser.add_argument("--simulate", action="store_true", help="Synthetic preview/control; never connect hardware")
+    parser.add_argument("--standby-camera", action="append", default=[], metavar="NAME=SERIAL",
+                        help="show a RealSense in idle preview and release it when recording starts")
     args = parser.parse_args()
-    web.run_app(create_app(args.project, args.simulate), host=args.host, port=args.port)
+    standby_cameras = {}
+    for entry in args.standby_camera:
+        name, separator, serial = entry.partition("=")
+        if not name or not separator or not serial or name in standby_cameras or serial in standby_cameras.values():
+            parser.error("--standby-camera requires a unique NAME=SERIAL pair")
+        standby_cameras[name] = serial
+    web.run_app(create_app(args.project, args.simulate, standby_cameras=standby_cameras,
+                           console_port=args.port), host=args.host, port=args.port)
 
 
 if __name__ == "__main__":
