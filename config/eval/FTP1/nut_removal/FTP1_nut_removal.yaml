@@ -21,6 +21,7 @@ tactile_keys:
 # Maximum change from measured pose or the previous Cartesian target.
 max_tcp_step_mm: 75
 max_tcp_rotation_step_deg: 45
+enable_logs: true
 robot:
   type: uf::robot
   id: uf_robot

@@ -45,7 +45,7 @@ class EEFExecutionConfig:
     dry_run: bool = True
     record_video: bool = False
     video_dir: str = ""
-    enable_logs: bool = False
+    enable_logs: bool = True
     log_dir: str = "logs"
     max_joint_step_deg: float = 90
     ik_position_tolerance_mm: float = 2

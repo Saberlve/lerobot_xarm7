@@ -114,7 +114,7 @@ class StarVLAEvalConfig:
     tactile_keys: list[str] | None = None
     # Master switch for action logs (EEF CSV + SVG; joint steps + seams). When false,
     # no log files are created regardless of log_dir.
-    enable_logs: bool = False
+    enable_logs: bool = True
     # Directory for state/action logs at the configured control frequency
     # (only used when enable_logs is true).
     log_dir: str = "logs"
